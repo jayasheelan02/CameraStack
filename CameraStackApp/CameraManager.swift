@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Photos
 import UIKit
+import Vision
 
 @MainActor
 final class CameraManager: NSObject, ObservableObject {
@@ -122,16 +123,90 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func merge(frames: [UIImage]) -> UIImage? {
-        guard let first = frames.first else { return nil }
+        let normalized = frames.map(normalizeOrientation)
+        guard let first = normalized.first else { return nil }
         let size = first.size
         let format = UIGraphicsImageRendererFormat()
-        format.scale = first.scale
+        format.scale = 1
 
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            for (index, frame) in frames.enumerated() {
-                let alpha = CGFloat(1.0 / Double(index + 1))
-                frame.draw(in: CGRect(origin: .zero, size: size), blendMode: .normal, alpha: alpha)
+        // Align every frame to the first frame before blending. Without this,
+        // even a small hand shake creates a visible double image.
+        let alignedFrames: [(image: UIImage, offset: CGPoint)] = normalized.enumerated().compactMap { index, frame in
+            if index == 0 {
+                return (frame, .zero)
             }
+            guard let offset = alignmentOffset(reference: first, target: frame) else {
+                return nil
+            }
+            // Reject frames that moved too far to align cleanly.
+            guard abs(offset.x) < size.width * 0.08,
+                  abs(offset.y) < size.height * 0.08 else {
+                return nil
+            }
+            return (frame, offset)
+        }
+
+        let usable = alignedFrames.isEmpty ? [(first, CGPoint.zero)] : alignedFrames
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            for (index, item) in usable.enumerated() {
+                let alpha = CGFloat(1.0 / Double(index + 1))
+                let rect = CGRect(origin: item.offset, size: size)
+                item.image.draw(in: rect, blendMode: .normal, alpha: alpha)
+            }
+        }
+    }
+
+    private func normalizeOrientation(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up else { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+    }
+
+    private func alignmentOffset(reference: UIImage, target: UIImage) -> CGPoint? {
+        guard let referenceCG = reference.cgImage,
+              let targetCG = target.cgImage else {
+            return nil
+        }
+
+        // Registration is much faster on a downscaled copy. Scale the
+        // resulting translation back to full-resolution points.
+        let maxDimension: CGFloat = 1024
+        let scale = min(1, maxDimension / max(reference.size.width, reference.size.height))
+        guard let smallReference = downscale(reference, scale: scale)?.cgImage,
+              let smallTarget = downscale(target, scale: scale)?.cgImage else {
+            return nil
+        }
+        _ = referenceCG
+        _ = targetCG
+
+        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: smallTarget, options: [:])
+        let handler = VNImageRequestHandler(cgImage: smallReference, options: [:])
+
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+
+        guard let observation = request.results?.first as? VNImageTranslationAlignmentObservation else {
+            return nil
+        }
+
+        let transform = observation.alignmentTransform
+        return CGPoint(x: transform.tx / scale, y: transform.ty / scale)
+    }
+
+    private func downscale(_ image: UIImage, scale: CGFloat) -> UIImage? {
+        guard scale < 1 else { return image }
+        let size = CGSize(width: image.size.width * scale,
+                          height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
         }
     }
 
