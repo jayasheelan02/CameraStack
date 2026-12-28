@@ -254,7 +254,7 @@ final class CameraManager: NSObject, ObservableObject {
         return CGPoint(x: transform.tx / scale, y: -transform.ty / scale)
     }
 
-    private func downscale(_ image: UIImage, scale: CGFloat) -> UIImage? {
+    nonisolated private func downscale(_ image: UIImage, scale: CGFloat) -> UIImage? {
         guard scale < 1 else { return image }
         let size = CGSize(width: image.size.width * scale,
                           height: image.size.height * scale)
