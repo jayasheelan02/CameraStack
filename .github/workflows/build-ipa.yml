@@ -14,13 +14,13 @@ jobs:
         run: |
           base="https://huggingface.co/singletonstudio/RealESRGAN-General-x4v3-CoreML/resolve/main"
           mkdir -p "CameraStackApp/RealESRGANGeneralX4v3.mlpackage/Data/com.apple.CoreML/weights"
-          curl -L "$base/RealESRGANGeneralX4v3.mlpackage/Manifest.json" \
+          curl --fail --location --retry 5 --retry-delay 5 "$base/RealESRGANGeneralX4v3.mlpackage/Manifest.json" \
             -o "CameraStackApp/RealESRGANGeneralX4v3.mlpackage/Manifest.json"
-          curl -L "$base/RealESRGANGeneralX4v3.mlpackage/Data/com.apple.CoreML/model.mlmodel" \
+          curl --fail --location --retry 5 --retry-delay 5 "$base/RealESRGANGeneralX4v3.mlpackage/Data/com.apple.CoreML/model.mlmodel" \
             -o "CameraStackApp/RealESRGANGeneralX4v3.mlpackage/Data/com.apple.CoreML/model.mlmodel"
-          curl -L "$base/RealESRGANGeneralX4v3.mlpackage/Data/com.apple.CoreML/weights/weight.bin" \
+          curl --fail --location --retry 5 --retry-delay 5 "$base/RealESRGANGeneralX4v3.mlpackage/Data/com.apple.CoreML/weights/weight.bin" \
             -o "CameraStackApp/RealESRGANGeneralX4v3.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
-          curl -L "$base/LICENSE" -o "CameraStackApp/RealESRGAN-LICENSE.txt"
+          curl --fail --location --retry 5 --retry-delay 5 "$base/LICENSE" -o "CameraStackApp/RealESRGAN-LICENSE.txt"
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project
