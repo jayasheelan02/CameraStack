@@ -18,6 +18,9 @@ final class CameraManager: NSObject, ObservableObject {
     private let sessionQueue = DispatchQueue(label: "com.camerastack.session")
     private var captureCompletion: ((UIImage?) -> Void)?
     private let ciContext = CIContext()
+    private var captureDevice: AVCaptureDevice?
+    private let aiEnhancer = AIEnhancer()
+    private var aiEnhancedImage: UIImage?
 
     func start() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -56,6 +59,7 @@ final class CameraManager: NSObject, ObservableObject {
                 return
             }
 
+            self.captureDevice = device
             self.session.addInput(input)
             self.session.addOutput(self.photoOutput)
             self.photoOutput.maxPhotoQualityPrioritization = .quality
@@ -63,6 +67,20 @@ final class CameraManager: NSObject, ObservableObject {
 
             if !self.session.isRunning {
                 self.session.startRunning()
+            }
+        }
+    }
+
+    func setZoom(_ factor: CGFloat) {
+        sessionQueue.async { [weak self] in
+            guard let device = self?.captureDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                let maximum = min(device.activeFormat.videoMaxZoomFactor, 5)
+                device.videoZoomFactor = min(max(factor, 1), maximum)
+                device.unlockForConfiguration()
+            } catch {
+                return
             }
         }
     }
@@ -77,18 +95,39 @@ final class CameraManager: NSObject, ObservableObject {
 
         captureFrames(remaining: frameCount, collected: []) { [weak self] frames in
             guard let self else { return }
-            self.isCapturing = false
 
             guard let first = frames.first else {
+                self.isCapturing = false
                 self.statusText = "Capture failed. Try again."
                 return
             }
 
-            self.originalImage = first
-            let stacked = self.merge(frames: frames) ?? first
-            self.stackedImage = stacked
-            self.enhancedImage = self.enhance(stacked)
-            self.statusText = "Done: \(frames.count) photos merged"
+            self.originalImage = self.normalizeOrientation(first)
+            self.statusText = "Aligning \(frames.count) frames..."
+
+            Task.detached(priority: .userInitiated) { [weak self] in
+                guard let self else { return }
+                let stacked = self.merge(frames: frames) ?? self.normalizeOrientation(first)
+
+                await MainActor.run {
+                    self.stackedImage = stacked
+                    self.enhancedImage = self.enhance(stacked)
+                    self.statusText = "AI enhancing on device..."
+                }
+
+                let aiImage = self.aiEnhancer.enhance(stacked)
+
+                await MainActor.run {
+                    self.aiEnhancedImage = aiImage
+                    if let aiImage {
+                        self.enhancedImage = self.blend(aiImage, over: stacked, alpha: 0.72)
+                        self.statusText = "Done: \(frames.count) photos aligned + AI enhanced"
+                    } else {
+                        self.statusText = "Done: \(frames.count) photos aligned"
+                    }
+                    self.isCapturing = false
+                }
+            }
         }
     }
 
@@ -139,21 +178,35 @@ final class CameraManager: NSObject, ObservableObject {
                 return nil
             }
             // Reject frames that moved too far to align cleanly.
-            guard abs(offset.x) < size.width * 0.08,
-                  abs(offset.y) < size.height * 0.08 else {
+            guard abs(offset.x) < size.width * 0.04,
+                  abs(offset.y) < size.height * 0.04 else {
                 return nil
             }
             return (frame, offset)
         }
 
         let usable = alignedFrames.isEmpty ? [(first, CGPoint.zero)] : alignedFrames
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        let merged = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             for (index, item) in usable.enumerated() {
                 let alpha = CGFloat(1.0 / Double(index + 1))
                 let rect = CGRect(origin: item.offset, size: size)
                 item.image.draw(in: rect, blendMode: .normal, alpha: alpha)
             }
         }
+
+        // Crop the borders where aligned frames may not overlap.
+        let cropX = size.width * 0.035
+        let cropY = size.height * 0.035
+        let cropRect = CGRect(
+            x: cropX,
+            y: cropY,
+            width: size.width - (cropX * 2),
+            height: size.height - (cropY * 2)
+        )
+        if let cgImage = merged.cgImage?.cropping(to: cropRect) {
+            return UIImage(cgImage: cgImage)
+        }
+        return merged
     }
 
     private func normalizeOrientation(_ image: UIImage) -> UIImage {
@@ -196,7 +249,9 @@ final class CameraManager: NSObject, ObservableObject {
         }
 
         let transform = observation.alignmentTransform
-        return CGPoint(x: transform.tx / scale, y: transform.ty / scale)
+        // Vision uses a bottom-left origin; UIKit drawing uses top-left,
+        // so the vertical translation must be inverted.
+        return CGPoint(x: transform.tx / scale, y: -transform.ty / scale)
     }
 
     private func downscale(_ image: UIImage, scale: CGFloat) -> UIImage? {
@@ -243,7 +298,25 @@ final class CameraManager: NSObject, ObservableObject {
 
     func applyEnhanceStrength(_ strength: Double) {
         guard let stackedImage else { return }
-        enhancedImage = enhance(stackedImage, strength: strength)
+        if let aiEnhancedImage {
+            enhancedImage = blend(aiEnhancedImage, over: stackedImage, alpha: CGFloat(strength))
+        } else {
+            enhancedImage = enhance(stackedImage, strength: strength)
+        }
+    }
+
+    private func blend(_ top: UIImage, over base: UIImage, alpha: CGFloat) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: top.size, format: format).image { _ in
+            base.draw(in: CGRect(origin: .zero, size: top.size))
+            top.draw(
+                in: CGRect(origin: .zero, size: top.size),
+                blendMode: .normal,
+                alpha: min(max(alpha, 0), 1)
+            )
+        }
     }
 
     func save(_ image: UIImage?) {
