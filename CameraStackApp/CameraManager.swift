@@ -17,9 +17,9 @@ final class CameraManager: NSObject, ObservableObject {
     private let photoOutput = AVCapturePhotoOutput()
     private let sessionQueue = DispatchQueue(label: "com.camerastack.session")
     private var captureCompletion: ((UIImage?) -> Void)?
-    private let ciContext = CIContext()
+    nonisolated private let ciContext = CIContext()
     private var captureDevice: AVCaptureDevice?
-    private let aiEnhancer = AIEnhancer()
+    nonisolated private let aiEnhancer = AIEnhancer()
     private var aiEnhancedImage: UIImage?
 
     func start() {
@@ -161,7 +161,7 @@ final class CameraManager: NSObject, ObservableObject {
         photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
-    private func merge(frames: [UIImage]) -> UIImage? {
+    nonisolated private func merge(frames: [UIImage]) -> UIImage? {
         let normalized = frames.map(normalizeOrientation)
         guard let first = normalized.first else { return nil }
         let size = first.size
@@ -209,7 +209,7 @@ final class CameraManager: NSObject, ObservableObject {
         return merged
     }
 
-    private func normalizeOrientation(_ image: UIImage) -> UIImage {
+    nonisolated private func normalizeOrientation(_ image: UIImage) -> UIImage {
         guard image.imageOrientation != .up else { return image }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -218,7 +218,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func alignmentOffset(reference: UIImage, target: UIImage) -> CGPoint? {
+    nonisolated private func alignmentOffset(reference: UIImage, target: UIImage) -> CGPoint? {
         guard let referenceCG = reference.cgImage,
               let targetCG = target.cgImage else {
             return nil
@@ -305,7 +305,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func blend(_ top: UIImage, over base: UIImage, alpha: CGFloat) -> UIImage {
+    nonisolated private func blend(_ top: UIImage, over base: UIImage, alpha: CGFloat) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
